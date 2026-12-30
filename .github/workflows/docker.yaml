@@ -26,11 +26,30 @@ on:
 permissions:
   contents: read
   packages: write
+  pull-requests: write # Label and comment on PRs
+
+# A new push to a PR replaces the build in progress. Builds of main are never cancelled.
+concurrency:
+  group: docker-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # PRs get a temporary site from the public cluster (public-ops, apps/mirceanton-previews).
+      # PRs from forks don't: their token can't push images.
+      PREVIEW: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+      PREVIEW_URL: https://links-pr-${{ github.event.pull_request.number }}.mirceanton.com
     steps:
+      # Without this label, Flux keeps the preview on its last commit instead of deploying an image that doesn't exist yet.
+      - name: Hold the preview while building
+        if: env.PREVIEW == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${PR}/labels/preview%2Fready" --silent || true
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -53,7 +72,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=ref,event=pr
+            type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},enable=${{ env.PREVIEW }}
             type=raw,value={{date 'YYYY.MM.DD'}},enable={{is_default_branch}}
             type=raw,value=latest,enable={{is_default_branch}}
 
@@ -62,8 +81,20 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) }}
+          push: ${{ env.PREVIEW == 'true' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry-run == false) }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Release the preview
+        if: env.PREVIEW == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/labels" -f "labels[]=preview/ready" --silent
+          gh pr comment "$PR" --edit-last --create-if-none \
+            --body "Preview of ${SHA}: ${PREVIEW_URL} (updates within about 5 minutes, removed when this PR closes)"
