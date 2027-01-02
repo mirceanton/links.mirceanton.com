@@ -40,7 +40,7 @@ jobs:
       # PRs get a temporary site from the public cluster (public-ops, apps/mirceanton-previews).
       # PRs from forks don't: their token can't push images.
       PREVIEW: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-      PREVIEW_URL: https://links-pr-${{ github.event.pull_request.number }}.mirceanton.com
+      PREVIEW_URL: https://links-pr-${{ github.event.pull_request.number }}.internal.mirceanton.com
     steps:
       # Without this label, Flux keeps the preview on its last commit instead of deploying an image that doesn't exist yet.
       - name: Hold the preview while building
